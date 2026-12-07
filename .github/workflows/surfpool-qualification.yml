@@ -1,10 +1,6 @@
 name: surfpool-integration (qualification + TEE smoke)
 
 on:
-  schedule:
-    # Routine protocol integration is hermetic and consumes no Solana-provider
-    # credential or billable CVM. Cron is UTC.
-    - cron: '0 3 * * *'
   workflow_dispatch:
   pull_request:
     paths:
@@ -73,7 +69,7 @@ jobs:
       - name: Install JavaScript dependencies
         run: npm ci
 
-      - name: Enforce hermetic-schedule and manual-CVM boundaries
+      - name: Check Surfpool and CVM workflow boundaries
         run: bash scripts/check-surfpool-workflow-boundaries.sh
 
       - name: Restore source-hashed circuit artefacts

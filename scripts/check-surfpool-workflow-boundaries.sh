@@ -38,7 +38,7 @@ reject() {
   exit 1
 }
 
-require "$SURFPOOL" '^  schedule:$' 'scheduled integration trigger'
+require "$SURFPOOL" '^  pull_request:' 'pull request integration trigger'
 require "$SURFPOOL" 'scripts/surfpool/hosted-smoke\.sh' 'non-vacuous hosted TEE smoke'
 require "$SURFPOOL" 'scripts/check-surfpool-workflow-boundaries\.sh' 'self-checking workflow boundary'
 require "$SURFPOOL" 'if: always\(\)' 'unconditional teardown'
@@ -47,9 +47,9 @@ reject "$SURFPOOL" 'secrets\.' 'GitHub secret reference'
 reject "$SURFPOOL" 'api\.devnet\.solana\.com|[Hh][Ee][Ll][Ii][Uu][Ss]|[Pp][Hh][Aa][Ll][Aa] cvms|PHALA_CLOUD' \
   'public/provider RPC or Phala control-plane reference'
 
-for file in "$CVM" "$SWEEPER"; do
+for file in "$SURFPOOL" "$GHCR_CLEANUP" "$CVM" "$SWEEPER"; do
   require "$file" '^  workflow_dispatch:$|^  workflow_dispatch:' 'manual dispatch trigger'
-  reject "$file" '^  schedule:$' 'recurring paid-infrastructure schedule'
+  reject "$file" '^[[:space:]]+schedule[[:space:]]*:' 'scheduled trigger'
 done
 require "$CVM" 'Stop the CVM \(always\)' 'unconditional real-CVM teardown'
 require "$CVM" 'DEVNET_RPC_URL:.*secrets\.DEVNET_RPC_URL' \
@@ -83,12 +83,6 @@ require "$SWEEPER" '^  workflow_run:$' 'automatic post-CVM cleanup trigger'
 require "$SWEEPER" 'cvm-e2e \(manual release gate\)' \
   'exact source-workflow name for automatic cleanup'
 
-# Registry retention is intentionally still scheduled: it starts no CVM and
-# calls no Solana RPC. Keep that distinction explicit instead of placing it in
-# the manual-CVM loop above.
-require "$GHCR_CLEANUP" '^  schedule:$' 'weekly registry-retention trigger'
-require "$GHCR_CLEANUP" '^  workflow_dispatch:$|^  workflow_dispatch:' \
-  'manual registry-retention trigger'
 reject "$GHCR_CLEANUP" 'phala cvms|PHALA_CLOUD|SOLANA_RPC|api\.devnet\.solana\.com|[Hh][Ee][Ll][Ii][Uu][Ss]' \
   'CVM control-plane or Solana-provider reference'
 
@@ -111,4 +105,4 @@ done
 reject scripts/run-indexer-local.sh 'api\.devnet\.solana\.com' \
   'implicit public-devnet fallback'
 
-echo "Surfpool scheduled/manual-CVM workflow boundaries are intact"
+echo "Surfpool, CVM, and registry-cleanup workflow boundaries are intact"
