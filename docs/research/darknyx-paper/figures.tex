@@ -1,0 +1,119 @@
+% Vector artwork. Coordinates are in centimeters and sized to the manuscript.
+\tikzset{
+  actor/.style={draw=navy!55, fill=bluewash, rounded corners=2pt,
+    align=left, text width=3.9cm, minimum height=2.15cm, inner sep=8pt,
+    font=\small},
+  flowbox/.style={draw=navy!45, fill=bluewash, rounded corners=2pt,
+    align=center, minimum height=0.78cm, inner sep=6pt, font=\small},
+  greenstep/.style={flowbox, fill=greenwash, draw=tealink!55},
+  link/.style={-{Stealth[length=2.1mm]}, semithick, draw=navy!85},
+  wirelabel/.style={align=center, font=\footnotesize, text=navy},
+  flowlabel/.style={fill=white, inner sep=2pt, font=\footnotesize, text=navy}
+}
+
+\newcommand{\ArchitectureFigure}{%
+\begin{tikzpicture}
+  \node[actor] (client) at (2.2,0) {\textbf{Trader client}\\[2pt]
+    Private seed and openings\\Local ownership proofs\\Signed order intents};
+  \node[actor,fill=greenwash,draw=tealink!60] (tee) at (8.1,0) {\textbf{Attested TDX VM}\\[2pt]
+    Sees admitted plaintext\\Applies matching policy\\Proves batch effects};
+  \node[actor] (vault) at (14.0,0) {\textbf{Solana vault program}\\[2pt]
+    Public state and SPL assets\\Verifies proofs and effects\\Updates custody atomically};
+  \draw[link] (client.east) --
+    node[flowlabel,text width=1.05cm] {Private\\RA-TLS} (tee.west);
+  \draw[link] (tee.east) --
+    node[flowlabel,text width=1.05cm] {Public\\A/B/D} (vault.west);
+  \draw[link] ([xshift=-6pt]client.south) -- ++(0,-0.62) -|
+    node[flowlabel,pos=0.26,below] {Owner transactions: deposit, merge, withdraw}
+    ([xshift=6pt]vault.south);
+  \draw[link,dashed] ([xshift=-6pt]vault.north) -- ++(0,0.62) -|
+    node[flowlabel,pos=0.26,above] {Commitments, tags, ciphertext, finalized history}
+    ([xshift=6pt]client.north);
+\end{tikzpicture}%
+}
+
+\newcommand{\PipelineFigure}{%
+\begin{tikzpicture}
+  \node[flowbox,text width=5.5cm] (match) at (8.0,0)
+    {\textbf{Prepare match page}\\Reserve orders in the VM};
+  \node[flowbox,text width=4.6cm] (a) at (3.4,-1.65)
+    {\textbf{A. Lock fresh inputs}\\Verify \textsc{ValidInput}};
+  \node[greenstep,text width=5.5cm] (prove) at (12.5,-1.65)
+    {\textbf{Generate one batch proof}\\Up to 16 active pairs};
+  \node[greenstep,text width=5.5cm] (b) at (12.5,-3.26)
+    {\textbf{B. Verify and certify}\\Record the batch root};
+  \node[flowbox,text width=4.6cm] (d1) at (2.9,-5.0)
+    {\textbf{D. Apply pair 1}\\Consume and append};
+  \node[flowbox,text width=4.6cm] (d2) at (8.0,-5.0)
+    {\textbf{D. Apply pair 2}\\Consume and append};
+  \node[flowbox,text width=4.6cm] (df) at (13.1,-5.0)
+    {\textbf{D. Apply pair $f$}\\Consume and append};
+  \draw[link] (match.south west) -| (a.north);
+  \draw[link] (match.south east) -| (prove.north);
+  \draw[link] (prove.south) -- (b.north);
+  \draw[semithick,navy!85] (a.south) |- (8,-4.13) (b.south) |- (8,-4.13);
+  \draw[link] (8,-4.13) -| (d1.north);
+  \draw[link] (8,-4.13) -- (d2.north);
+  \draw[link] (8,-4.13) -| (df.north);
+  \node[wirelabel,anchor=west] at (0.4,-5.88)
+    {Each pair has an independent outcome. Expired markers are reclaimed asynchronously (E).};
+\end{tikzpicture}%
+}
+
+\newcommand{\ContinuationFigure}{%
+\begin{tikzpicture}
+  \node[actor] (initial) at (2.2,0) {\textbf{First input lock}\\[2pt]
+    Client signs order $\omega$\\
+    Client proves note $C$\\
+    A creates the lock at $U$};
+  \node[actor,fill=greenwash,draw=tealink!60] (rotate) at (8.1,0)
+    {\textbf{Partial fill in D}\\[2pt]
+    Consume input $U$\\
+    Append residual $C'$\\
+    Create lock at $U'$};
+  \node[actor] (next) at (14.0,0) {\textbf{Later matching tick}\\[2pt]
+    Order $\omega$ remains live\\
+    Use the lock at $U'$\\
+    Skip A for this side};
+  \draw[link] (initial.east) -- node[wirelabel,above] {Live lock} (rotate.west);
+  \draw[link] (rotate.east) -- node[wirelabel,above] {Confirmed} (next.west);
+  \draw[semithick,navy!35] (2.2,-1.67) -- (14.0,-1.67)
+    node[midway,flowlabel] {One resting order with rotating collateral};
+\end{tikzpicture}%
+}
+
+\newcommand{\RecoveryFigure}{%
+\begin{tikzpicture}
+  \node[flowbox,text width=3.2cm] (seed) at (2,0)
+    {\textbf{Client seed}\\Owner and viewing keys};
+  \node[flowbox,text width=3.2cm] (dep) at (6,0)
+    {\textbf{Deposit opening}\\Public nonce and amount};
+  \node[flowbox,text width=3.2cm] (next) at (10,0)
+    {\textbf{Successor opening}\\Derived inner};
+  \node[flowbox,text width=3.2cm] (exit) at (14,0)
+    {\textbf{Spendable notes}\\Unspent tags and paths};
+  \node[greenstep,text width=6.6cm] (ledger) at (8,-1.93)
+    {\textbf{Finalized chain history}\\Encrypted amounts, tags, and output locations};
+  \draw[link] (seed.east) -- (dep.west);
+  \draw[link] (dep.east) -- (next.west);
+  \draw[link] (next.east) -- (exit.west);
+  \draw[link] ([xshift=2.3cm]ledger.north) -- (next.south);
+  \draw[link,dashed] (ledger.east) -| (exit.south);
+\end{tikzpicture}%
+}
+
+\newcommand{\TimingFigure}{%
+\begin{tikzpicture}[x=1.45cm,y=0.57cm]
+  \foreach \tick in {0,1,2,3,4,5,6,7} {
+    \draw[navy!12] (\tick,0.25)--(\tick,3.85);
+    \node[font=\footnotesize,below,text=navy] at (\tick,0.25) {\tick};
+  }
+  \node[font=\footnotesize,text=navy,below] at (3.5,-0.27) {Seconds};
+  \foreach \y/\duration/\stageName in {3.35/3.494/Enclave witness + proving,2.20/0.988/Pair-settlement stage,1.05/5.726/Overlapped batch wall time} {
+    \node[anchor=east,font=\footnotesize,text=navy] at (-0.13,\y) {\stageName};
+    \fill[tealink] (0,\y-0.25) rectangle (\duration,\y+0.25);
+    \node[anchor=west,font=\footnotesize,text=navy] at (\duration,\y) {\duration};
+  }
+  \draw[navy!50] (0,0.25) -- (7,0.25);
+\end{tikzpicture}%
+}

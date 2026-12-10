@@ -1,0 +1,978 @@
+\documentclass[11pt,letterpaper]{article}
+\usepackage[letterpaper,textwidth=6.55in,top=0.86in,bottom=0.88in,headheight=14pt]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{array,booktabs,tabularx}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage[font=small,labelfont=bf,skip=6pt]{caption}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta}
+\usepackage{fancyhdr}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage{xurl}
+\usepackage{hyperref}
+\usepackage[capitalise,noabbrev]{cleveref}
+
+\definecolor{navy}{HTML}{17314B}
+\definecolor{tealink}{HTML}{17675E}
+\definecolor{bluewash}{HTML}{F1F5FA}
+\definecolor{greenwash}{HTML}{EDF7F3}
+
+% Define DARKNYXANONYMOUS before inputting this file for a double-blind build.
+\newif\ifanonymous
+\ifdefined\DARKNYXANONYMOUS
+  \anonymoustrue
+\else
+  \anonymousfalse
+\fi
+\ifanonymous
+  \newcommand{\system}{\textsc{System-X}}
+  \newcommand{\systemplain}{System-X}
+  \newcommand{\paperauthor}{Anonymous authors}
+  \newcommand{\papersubtitle}{Anonymous security-systems submission}
+\else
+  \newcommand{\system}{\textsc{Darknyx}}
+  \newcommand{\systemplain}{Darknyx}
+  \newcommand{\paperauthor}{Darknyx project}
+  \newcommand{\papersubtitle}{Protocol, implementation, and evaluation}
+\fi
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=navy,
+  citecolor=tealink,
+  urlcolor=tealink,
+  pdftitle={Attested Private Order Matching with Proof-Enforced Pairwise Settlement},
+  pdfauthor={\ifanonymous Anonymous\else Darknyx project\fi},
+  pdfsubject={Security-systems manuscript on private order matching and verifiable settlement}
+}
+\urlstyle{same}
+\setlength{\bibsep}{3pt plus 0.5pt}
+\renewcommand{\bibfont}{\small}
+\setlength{\parindent}{1em}
+\setlength{\parskip}{1pt}
+\setlength{\textfloatsep}{13pt plus 3pt minus 3pt}
+\renewcommand{\arraystretch}{1.18}
+\renewcommand{\topfraction}{0.88}
+\renewcommand{\bottomfraction}{0.7}
+\renewcommand{\textfraction}{0.1}
+\renewcommand{\floatpagefraction}{0.78}
+\setlength{\emergencystretch}{2em}
+\raggedbottom
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\textsf{\textcolor{navy}{\systemplain}}}
+\fancyhead[R]{\small\textsf{\textcolor{navy}{Security-systems manuscript}}}
+\fancyfoot[C]{\small\thepage}
+\renewcommand{\headrulewidth}{0.35pt}
+
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcommand{\Field}{\mathbb{F}_r}
+\newcommand{\Hash}{\mathrm{H}}
+\newcommand{\ValidDeposit}{\textsc{ValidDeposit}}
+\newcommand{\ValidInput}{\textsc{ValidInput}}
+\newcommand{\ValidSpend}{\textsc{ValidSpend}}
+\newcommand{\ValidMerge}{\textsc{ValidMerge}}
+\newcommand{\ValidMatch}{\textsc{ValidMatchBatch}}
+\newcommand{\artifactcite}[1]{\ifanonymous\cite{anonymous-artifact}\else\cite{#1}\fi}
+\algrenewcommand{\algorithmicrequire}{\textbf{Input:}}
+\newtheorem{definition}{Definition}
+\newtheorem{proposition}{Proposition}
+\newtheorem{observation}{Observation}
+\input{figures.tex}
+
+\begin{document}
+\thispagestyle{plain}
+\begin{center}
+{\small\sffamily\bfseries\textcolor{tealink}{RESEARCH MANUSCRIPT \enspace\textbullet\enspace WORKING DRAFT}}\\[8pt]
+{\LARGE\bfseries\textcolor{navy}{\systemplain: Attested Private Order Matching with\\[3pt]
+Proof-Enforced Pairwise Settlement}}\\[10pt]
+{\small\textsf{\paperauthor\enspace$\cdot$\enspace\papersubtitle}}
+\end{center}
+
+\begin{abstract}
+Private limit-order markets must hide pre-trade intent while preventing the
+operator that sees that intent from creating or redirecting value.  \system{}
+separates these responsibilities.  An attested Intel TDX virtual machine admits
+signed orders, maintains private order books, and chooses a uniform clearing
+price.  A Solana custody program accepts only effects certified by Groth16
+relations and enforces a shared consume-once namespace across settlement,
+withdrawal, and merge.  One proof certifies up to sixteen matched pairs, while
+each pair applies in an independent atomic transaction.  Partial fills create
+and lock proof-bound successor collateral in that same transaction, allowing a
+resting order to continue without another client signature or membership proof.
+
+The construction is derived from failure modes that simpler compositions leave
+open: public commitment reuse links a note's lifecycle; aggregate fee outputs
+permit cross-pair accounting ambiguity; unconstrained output randomness breaks
+recovery; attestation evidence that is not bound to the data socket permits
+endpoint substitution; and optimistic book updates diverge after ambiguous
+ledger submissions.  We state the resulting custody, replay, linkage, and crash
+consistency properties and identify the checks that enforce each one.  The TEE
+remains trusted for price fairness, inclusion, availability, and recovery-data
+correctness, but not for value conservation or recipient selection.  A
+devnet implementation exercises the protocol across Rust, TypeScript, Circom,
+and an on-chain verifier.  Historical measurements show that fixed-cost batch
+proving and achieved batch occupancy, rather than proof time alone, determine
+confirmed match throughput; a pinned artifact campaign is specified as the
+submission gate for final performance claims.
+\end{abstract}
+
+\noindent\textbf{Keywords.} Private exchanges, confidential computing, zero-knowledge
+proofs, limit order books, Solana, crash recovery.
+
+\section{Introduction}
+
+A public limit-order book exposes price, size, and timing before execution.
+Moving the book behind a confidential interface hides those fields, but gives
+the matching service privileged information and influence over settlement.
+The central systems question is therefore not merely how to hide orders.  It is
+how to divide authority so that the component which must see an order can
+schedule it, while a public ledger independently rejects value creation,
+wrong-asset outputs, unauthorized recipients, and repeated consumption.
+
+\system{} implements this division for a CLOB-style dark pool.  Clients create
+single-mint shielded notes in a Solana vault and prove membership, ownership,
+and the collateral mint; intake and ledger state separately reject a consumed
+note.  An Intel TDX
+confidential VM (CVM) verifies the proof before admitting the order, matches
+plaintext orders inside the measured guest, and produces one Groth16 proof for
+a page of up to sixteen pairs.  The chain verifies that proof once.  Each pair
+then settles independently through a Merkle opening into the certified page.
+
+This arrangement becomes subtle under partial fills.  The original input note
+is consumed by the first fill, but a resting order may remain live.  A naive
+design must either ask the client to prove and sign again, or let the enclave
+select new collateral without a public authorization boundary.  \system{}
+instead derives the successor opening from the consumed opening, proves the
+successor amount and owner, appends its commitment, and installs its next lock
+atomically.  The book advances to that successor only after the transaction is
+confirmed.
+
+The implemented design was hardened through repeated first-party adversarial
+review.  We use the failures found during that process as design derivations,
+not as a chronology of tickets: for each mechanism we state the simpler
+construction, why it fails under a concrete adversary, the invariant required
+instead, and the implementation evidence for that invariant.  This exposes
+which guarantees are cryptographic, which are ledger-enforced, and which remain
+trusted policy.
+
+The paper makes four contributions:
+
+\begin{enumerate}
+  \item A security decomposition for a private order book in which an attested
+    matcher controls fairness and scheduling, while proofs and ledger state
+    constrain custody effects.  The decomposition includes an explicit
+    compromised-TEE capability bound.
+  \item A note lifecycle that combines a private opening-derived use tag with
+    one public consume-once namespace.  Deterministic successor and fee
+    openings make repeated fills recoverable without allowing the prover to
+    choose unconstrained output randomness.
+  \item A certify-once, apply-per-pair settlement protocol.  It amortizes one
+    Groth16 verification across a page while preserving pair-level atomicity,
+    per-pair fees, market binding, and proof-bound residual relocking.
+  \item An implementation and validation methodology spanning Circom, Rust,
+    TypeScript, Solana account state, attested transport, and crash recovery.
+    Byte-equality tests, negative witnesses, mutation tests, and live CVM drills
+    connect protocol claims to executable evidence.
+\end{enumerate}
+
+\ifanonymous
+The evaluated implementation is pinned to the immutable revision in the
+anonymous artifact manifest.
+\else
+The evaluated implementation is pinned to repository revision
+\texttt{4c28b3432b57}.
+\fi
+It is a devnet system, not a mainnet-ready release.
+The production Phase-2 ceremony, independent circuit audit, governance
+rehearsal, and release artifact verification remain deployment gates.
+
+\section{Related work}
+
+\paragraph{Shielded value.}
+Zerocash established the commitment, Merkle-membership, and spend-identifier
+pattern for anonymous ledger payments~\cite{zerocash}.  SwapCT applies
+confidential-transaction techniques to multi-token exchange~\cite{swapct}.
+P2DEX uses incentivized MPC servers for privacy-preserving cross-chain order
+matching~\cite{p2dex}; Renegade and COMMON similarly place private matching in
+MPC-oriented protocols~\cite{renegade,common}.  A recent analysis of Renegade
+shows that cryptographic privacy does not by itself prevent metadata leakage or
+invalid-input griefing~\cite{renegade-study}.  These observations motivate
+\system{}'s separate treatment of admission, settlement, transport, and
+recovery.
+
+\paragraph{Confidential execution.}
+Hawk separates private contract execution from public verification and
+considers hardware assistance for the private manager~\cite{hawk}.  Ekiden
+uses TEEs to separate confidential execution from consensus~\cite{ekiden}.
+Tesseract applies trusted hardware to real-time cryptocurrency exchange and
+cross-chain custody~\cite{tesseract}.  \system{} instead leaves asset custody
+and every value-changing effect in one public program, using the TEE for order
+visibility and policy but Groth16 for the admissible settlement relation.
+Its quote-bound TLS design follows the general RA-TLS principle that remote
+attestation must authenticate the endpoint of the channel carrying secret
+inputs~\cite{ratls}.
+
+\paragraph{Institutional dark pools.}
+MPC has also been used to implement a confidential approximation of the
+Turquoise Plato Uncross block-trading mechanism~\cite{mpc-darkpool}.  That work
+targets operator privacy in a regulated market mechanism.  \system{} addresses
+a different composition problem: public-chain custody, private continuous
+order intake, proof-certified per-pair state transitions, and user-recoverable
+shielded inventory.  We therefore compare trust and enforcement boundaries,
+not cross-system throughput.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Qualitative design comparison.  The systems target different ledgers,
+markets, and adversary models; the table is not a performance ranking.}
+\label{tab:related}
+\begin{tabularx}{\linewidth}{@{}L{2.0cm}L{2.8cm}L{3.2cm}Y@{}}
+\toprule
+System & Private matching & Custody / public enforcement & Distinct focus \\
+\midrule
+Tesseract & SGX exchange service & TEE-led cross-chain exchange protocol &
+Real-time cross-chain trading \\
+P2DEX & Incentivized MPC servers & Multi-ledger exchange protocol &
+UC privacy and outsourced matching \\
+Renegade & MPC with ZK proofs & Shielded wallet state and proof settlement &
+Private peer discovery and execution \\
+COMMON & MPC plus ZK components & Shielded order-book and auction protocol &
+Batched private orders and price discovery \\
+\system{} & Attested TDX order books & Solana vault plus Groth16 effect proof &
+Pair-isolated application, atomic continuation, and ledger recovery \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{System model and security goals}\label{sec:model}
+
+\subsection{Actors and state}
+
+Figure~\ref{fig:architecture} shows the three principal actors.  A client holds
+a master seed, note openings, a spending key, offset-indexed trading keys, and
+a viewing key.  The CVM verifies order admission, maintains one isolated book
+per configured market, matches orders, proves pages, and submits settlement.
+The Solana vault holds SPL assets, $K$ incremental Merkle trees, consumed-note
+accounts, live locks, market configuration, and short-lived batch markers.
+One proof covers one market; multiple markets may share a CVM and settlement
+capacity.
+
+\begin{figure}[htbp]
+  \centering\ArchitectureFigure
+  \caption{Trust and data boundaries.  The client discloses an opening and
+  signed intent only over quote-bound RA-TLS.  The CVM sees order plaintext but
+  cannot move value outside the proof and account constraints.  The public
+  ledger exposes commitments, use tags, transaction grouping, and encrypted
+  recovery records.}
+  \label{fig:architecture}
+\end{figure}
+
+We model four adversaries.  A ledger adversary observes, copies, reorders, and
+submits transactions but cannot violate Solana execution.  A malicious user
+chooses inputs, orders, and proofs.  A host/RPC adversary delays, omits, or
+substitutes network data and controls software outside the measured TDX guest.
+A compromised TEE adversary holds an authorized settlement key and sees
+admitted openings, but remains unable to forge Groth16 proofs or break ledger
+account rules.  Governance and program upgrades are explicit trust assumptions,
+not members of the last adversary class.
+
+\subsection{Properties and enforcement boundaries}
+
+\begin{table}[htbp]
+\centering\small
+\caption{Security goals and their primary enforcement boundary.}
+\label{tab:goals}
+\begin{tabularx}{\linewidth}{@{}L{2.8cm}YY@{}}
+\toprule
+Goal & Required property & Primary enforcement \\
+\midrule
+Custody safety & No output exceeds authenticated same-mint inputs; recipients
+are role-correct & Groth16 relation plus vault accounts \\
+Single consumption & Settle, withdraw, and merge cannot consume one note more
+than once in any order & One use-tag-keyed PDA namespace \\
+Order authenticity & Accepted terms are signed, fresh, and bound to the
+admitted collateral & Client signature, nonce/session checks, input proof \\
+Lifecycle privacy & A public leaf commitment is not itself the later consume
+handle & Private-opening-derived note-use tag \\
+Transport identity & The socket receiving private input terminates in the
+attested boot & Quote-bound TLS SPKI and boot pin \\
+Crash consistency & Book state never advances past the classified ledger
+outcome & Durable journal and confirmed-state update \\
+Bounded lock state & Each individual lock expires within an on-chain maximum;
+re-locking remains an explicit TEE capability & Expiry checks and consume state \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Price selection is deliberately outside the cryptographic relation.  The
+attested matcher enforces signed limits, tick size, minimum size, self-trade
+policy, and the oracle band.  The proof establishes that the published base
+and quote quantities are arithmetically consistent, not that the selected
+price was fair.  The TEE is also trusted for inclusion, sequencing,
+availability, and correctness of the encrypted recovery memo.  These limits
+are part of the claim, not deferred details.
+
+\section{Cryptographic state construction}\label{sec:crypto}
+
+\subsection{Keys, commitments, and use tags}
+
+Let $\Field$ be the BN254 scalar field and $\Hash_k$ the implementation's
+$k$-input Poseidon hash~\cite{poseidon}.  A note opening contains a mint $m$,
+positive 64-bit amount $a$, owner commitment $o$, and private inner $i$.  The
+mint is represented by canonical 128-bit limbs $m_{lo},m_{hi}$.  The active
+relations use
+\begin{align}
+  o &= \Hash_2(32,s), \label{eq:owner}\\
+  C &= \Hash_6(2,m_{lo},m_{hi},a,o,i), \label{eq:commitment}\\
+  U &= \Hash_3(29,C,i). \label{eq:tag}
+\end{align}
+Here $s$ is the spending field element, $C$ is the Merkle-leaf commitment, and
+$U$ is the public note-use tag.
+
+\paragraph{Why the commitment cannot remain the consume handle.}
+The simplest ledger design keys the Merkle leaf, lock, settlement input, merge,
+and withdrawal on $C$.  It is operationally convenient and catastrophically
+linkable: a chain observer follows the same 32 bytes from a public deposit to
+every later lifecycle event.  Replacing $C$ with an unconstrained nullifier is
+not sufficient because settlement then lacks a public value shared with the
+owner-driven paths.  The required invariant is one public, circuit-bound
+identifier that every consumption path uses but that cannot be computed from a
+leaf alone.  Equation~\ref{eq:tag} supplies that identifier.  A tag over $i$
+alone would fail to bind amount, mint, and owner; including $C$ preserves the
+complete opening binding.
+
+For a deposit, the SDK publishes a recovery nonce $n$, derives a seed-secret
+$z$, and sets $i=\Hash_3(33,n,z)$.  The public nonce is therefore insufficient
+to enumerate tags.  A user output of role $\rho$ derives
+\begin{equation}
+  i'=\Hash_3(24,i_{in},\rho),
+  \label{eq:user-inner}
+\end{equation}
+and a protocol-fee output derives
+\begin{equation}
+  i_{fee}=\Hash_4(36,k_e,U_{in},\rho),
+  \label{eq:fee-inner}
+\end{equation}
+where $k_e$ is an epoch secret whose public binding is
+$\Hash_2(35,k_e)$.  These derivations make openings reproducible and prevent a
+prover from choosing arbitrary output randomness.  The role domain separates
+the acquired, residual, and fee note classes.
+
+\subsection{Merkle state and proof roles}
+
+The vault maintains $K$ depth-20 incremental trees.  Sharding partitions append
+writes and settlement fee payers while preserving one vault-wide consume
+namespace.  Each on-chain tree retains 64 recent roots; the enclave mirrors
+finalized leaf events and clients reconstruct paths from finalized history.
+Event bytes are accepted only when attributed to the vault program.  Parsing a
+correctly shaped event without establishing its origin would let any program
+poison the mirror.
+
+\begin{table}[htbp]
+  \centering\small
+  \caption{Compiled relation costs at the evaluated revision.  Signal counts
+  are verifier-visible field elements; the match relation has sixteen slots.}
+  \label{tab:circuits}
+  \begin{tabularx}{\linewidth}{@{}YrrY@{}}
+    \toprule
+    Relation & Constraints & Signals & Purpose \\
+    \midrule
+    \ValidDeposit & 2,413 & 5 & Create a recoverable note \\
+    \ValidInput & 12,575 & 4 & Authenticate private trading collateral \\
+    \ValidSpend & 12,576 & 7 & Authorize a recipient-bound withdrawal \\
+    \ValidMerge, $K=2$ & 26,656 & 6 & Consolidate one mint \\
+    \ValidMerge, $K=4$ & 50,794 & 8 & Consolidate one mint \\
+    \ValidMatch, $N=16$ & 290,424 & 2 & Certify pair effects and market config \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\ValidInput keeps $a$, $o$, $i$, and the Merkle path private while publishing
+the accepted root, $U$, and mint limbs.  The intake service verifies this proof
+and requires the root to be recent on the declared shard before reserving the
+note.  The same proof is later verified by \texttt{lock\_note}.  This duplicate
+check is intentional: intake rejects phantom collateral before it can grief a
+counterparty, while the ledger independently authorizes the lock.
+
+\section{Private matching and authorization}\label{sec:matching}
+
+An order intent signs the market, side, limit or market mode, quantity,
+collateral commitment, input proof signals, viewing key, freshness data,
+monotonic nonce, and boot session.  Exact retransmission is idempotent; a
+different body with a reused nonce is rejected.  One collateral note may back
+at most one live or pending order.  The viewing key is both signed and checked
+for non-contributory X25519 points before it is used for recovery encryption.
+
+For a prepared tick, the matcher snapshots each market's book, constructs
+price-time views, and aggregates demand and supply by price.  For candidate
+price $p$, let
+\begin{equation}
+ D(p)=\sum_{j:p_j^{bid}\ge p}Q_j^{bid}, \qquad
+ S(p)=\sum_{j:p_j^{ask}\le p}Q_j^{ask}.
+\end{equation}
+The selected uniform price is the lowest candidate that maximizes crossed
+volume:
+\begin{equation}
+ p^*=\min\arg\max_{p\in\mathcal P}\min\{D(p),S(p)\}.
+ \label{eq:clearing}
+\end{equation}
+Zero-limit market asks remain eligible supply but are not themselves price
+candidates.  Pages contain at most sixteen eligible pairs.  A fixed snapshot
+never sees a successor collateral note created by another page in the same
+tick; continuation becomes eligible only after the preceding settlement is
+confirmed.
+
+\begin{algorithm}[htbp]
+\caption{Prepare settlement pages for one market tick}
+\label{alg:tick}
+\begin{algorithmic}[1]
+\Require Book snapshot, governed market configuration, fresh oracle observation
+\State Validate market status; aggregate price levels and price-time views
+\For{each page within the tick budget}
+  \State Select $p^*$ by Equation~\ref{eq:clearing}
+  \State Pair up to sixteen eligible orders under order-policy checks
+  \State Compute fills, fees, residual quantities, and remaining collateral
+  \State Remove the selected orders from the prepared views
+  \State Record proof inputs and any eligible continuation request
+  \If{the page contains no pair} \State \textbf{break} \EndIf
+  \State Reserve selected live orders as pending settlement
+\EndFor
+\end{algorithmic}
+\end{algorithm}
+
+Limit compliance, oracle-band compliance, tick size, minimum size, and
+self-trade prevention are matcher policies.  They are covered by differential
+and property tests but not by \ValidMatch.  A malicious authorized TEE can
+therefore choose a bad yet conserving price; the ledger prevents theft by
+output redirection or inflation, not unfair execution.
+
+\section{Proof-certified pairwise settlement}\label{sec:settlement}
+
+\subsection{The batch relation}
+
+For base amount $b$, scaled price $p$, market scale $\sigma>0$, quote amount
+$q$, and remainder $r$, each active slot enforces
+\begin{equation}
+ bp=q\sigma+r,\qquad 0\le r<\sigma,\qquad b,q>0.
+ \label{eq:price}
+\end{equation}
+With fee rate $t$ in basis points,
+\begin{equation}
+ f_b=\left\lfloor bt/10^4\right\rfloor,\qquad
+ f_q=\left\lfloor qt/10^4\right\rfloor.
+ \label{eq:fees}
+\end{equation}
+If $c_b,c_q$ are residual collateral amounts, the two independently checked
+balances are
+\begin{equation}
+ a_{seller}=b+f_b+c_b,\qquad a_{buyer}=q+f_q+c_q.
+ \label{eq:conservation}
+\end{equation}
+
+The relation range-constrains amounts and remainder, reconstructs every output
+commitment, constrains recipient owner commitments by role, derives user and
+fee inners, and exposes a Merkle root over canonical slot leaves.  It also
+exposes a configuration digest that binds the enabled market, both mint pairs,
+price scale, fee rate, protocol owner, fee epoch number, and fee-key binding.
+The on-chain program recomputes this digest from governed accounts.
+
+\paragraph{Why fees and configuration are per slot or batch-bound.}
+An aggregate fee note that is not tied to each active pair lets padding or one
+pair's accounting influence another pair's liability.  Likewise, proving
+conservation without binding the configured mints and fee owner permits a
+valid arithmetic witness for the wrong market.  \system{} therefore creates
+fee notes inside each active slot's relation and makes market configuration a
+public batch commitment.  Inactive slots use canonical zero selectors and
+cannot authorize settlement.
+
+\subsection{Certify once, apply each pair}
+
+Figure~\ref{fig:pipeline} shows the pipeline.  Transaction A locks each fresh
+input after verifying \ValidInput.  Proof generation and the lock branch
+overlap.  Transaction B verifies one \ValidMatch proof and creates a
+short-lived marker keyed by the batch effect root.  Each transaction D carries
+one active slot, its depth-four opening to the marker, the two live input
+locks, the TEE-signed canonical payload, output commitments, and encrypted
+recovery records.
+
+\begin{figure}[htbp]
+  \centering\PipelineFigure
+  \caption{One proof certifies a page; each D transaction atomically applies
+  one pair.  A pair cannot consume inputs or append outputs unless both locks,
+  the batch opening, the configuration, and the authorized TEE signature agree.}
+  \label{fig:pipeline}
+\end{figure}
+
+Within D, the program creates both consumed-tag PDAs, appends acquired,
+residual, and fee commitments, preserves the per-mint liability totals, and installs
+continuation locks.  All effects commit or roll back together.  Multiple D
+transactions can read the same marker; their outcomes are independent and may
+write different output shards.  A rejected pair creates no fee liability.
+
+The batch marker lifetime is derived on-chain, rather than supplied by the
+transaction payer.  If another payer front-runs B with the same valid proof,
+the enclave treats the existing equivalent marker as usable instead of
+aborting the batch.  Marker cleanup ignores foreign-payer markers so one
+unclosable account cannot poison an atomic cleanup chunk.
+
+\subsection{Atomic continuation collateral}
+
+For a partially filled resting limit order with identifier $\omega$, remaining
+quantity $Q'$, and residual collateral amount $a'>0$, the circuit derives
+\begin{align}
+ i'&=\Hash_3(24,i,\rho),\\
+ C'&=\Hash_6(2,m_{lo},m_{hi},a',o,i'),\\
+ U'&=\Hash_3(29,C',i').
+\end{align}
+The signed continuation request carries $\omega$ and the original absolute
+expiry.  The circuit binds $C'$ and $U'$; the program verifies the requested
+lock address and mint, appends $C'$, and creates the lock at $U'$ in the same D
+transaction.
+
+\begin{figure}[htbp]
+  \centering\ContinuationFigure
+  \caption{A resting order keeps its identifier while its collateral rotates.
+  The successor is usable only after the pair transaction that created and
+  locked it is confirmed.}
+  \label{fig:continuation}
+\end{figure}
+
+Separating append from relock would create an intermediate spendable note while
+the book still assumes it is reserved, or a live order with no collateral if
+the relock fails.  The atomic construction eliminates both states.  Across
+$h$ confirmed fills of one initially fresh side, the client supplies one input
+proof and one placement signature; later fills reuse the inherited lock while
+still participating in a new batch proof and pair transaction.
+
+\section{Attestation, transport, and recovery}\label{sec:recovery}
+
+\subsection{Binding identity to the private-data socket}
+
+Verifying an attestation document obtained over one connection does not
+authenticate a second connection used for order plaintext.  At boot, the CVM
+generates an ephemeral TLS key.  A nonce-bound TDX quote commits to a manifest
+containing the TLS certificate SPKI, measured deployment, boot session, and the
+ordered set of $K$ settlement signers.  A strict client replays the measurement
+registers, checks the approved image and platform policy, reads finalized vault
+configuration, requires signer-set equality, and verifies the certificate on
+the actual socket before sending application bytes.  Replacement sockets must
+present the same quote-bound boot key or are destroyed before dispatch.
+
+On-chain settlement does not verify a DCAP quote.  Governance authorizes the
+quoted signer set after independent verification.  Thus attestation protects
+client disclosure, while multisig and program-upgrade control remain custody
+trust assumptions.
+
+\subsection{Confirmed-state book updates}
+
+Submitting D is not equivalent to settlement.  An RPC timeout can mean either
+that the transaction failed to land or that it landed and the response was
+lost.  Advancing the book optimistically risks making both the old and
+successor collateral simultaneously actionable in different components.
+Before submission, the enclave records a settlement journal entry containing
+the signed transaction identities and reconciliation data, but no note amounts,
+inners, openings, or viewing keys.  It changes the live book only after the
+pair is classified from chain state as confirmed.  Definitive rejection
+removes the proposed fill; ambiguous outcomes remain pending and are
+reconciled or redriven within a bounded deadline.
+
+On restart, the enclave classifies each journal entry using consumed-tag and
+output state.  Unsettled locks pass to the lock sweeper; already-settled pairs
+retire without resubmission.  Resting orders are intentionally not reconstructed
+inside the enclave because their signatures bind a boot session.  The client
+observes restart or sequence-gap state, rebuilds note inventory from seed and
+finalized history, and submits a fresh intent.
+
+\subsection{Ledger recovery}
+
+For each settled pair, the enclave generates an ephemeral X25519 key and uses
+HKDF-SHA256 to derive recipient-specific AEAD keys~\cite{hkdf,x25519}.  Each
+side's acquired and residual amounts are encrypted with ChaCha20-Poly1305 and
+carried in the public transaction~\cite{chacha}.  The client regenerates
+deposit inners from its seed and public nonces, follows known use tags through
+finalized settlement history, decrypts successor amounts, recomputes
+commitments, and reconstructs paths and unspent state.
+
+\begin{figure}[htbp]
+  \centering\RecoveryFigure
+  \caption{Recovery combines deterministic private derivation with finalized
+  public history.  Encrypted amounts are required for successor openings;
+  commitments let the client detect an incorrect plaintext but cannot restore
+  a missing ciphertext.}
+  \label{fig:recovery}
+\end{figure}
+
+Recovery data is TEE-produced outside the batch circuit.  A compromised TEE
+can therefore produce a conserving settlement with an unusable ciphertext.
+Live authenticated fill delivery and history backfill reduce accidental loss,
+but do not cryptographically remove this trust.
+
+\section{Security analysis}\label{sec:security}
+
+The propositions below are implementation-level arguments under the following
+assumptions: collision and preimage resistance of the instantiated Poseidon
+domains; Groth16 knowledge soundness for the deployed relations and honest
+setup; Ed25519 unforgeability; X25519/HKDF/AEAD security; correct Solana
+execution; and the stated program and governance configuration.  They are not
+a universal-composability proof.
+
+\begin{proposition}[Per-pair custody conservation]
+For every successfully applied active pair, the sum of acquired, residual, and
+fee outputs in each mint equals the corresponding authenticated input amount,
+and each user output owner is fixed by the input-side role.
+\end{proposition}
+\begin{proof}[Argument]
+\ValidMatch reconstructs the input and output commitments from private
+openings, enforces Equations~\ref{eq:price}--\ref{eq:conservation}, constrains
+64-bit ranges and owner roles, and includes the resulting commitments in the
+active slot leaf.  Transaction D verifies the slot opening against a marker
+created only after that proof verified, checks the governed configuration
+digest, and appends exactly the signed leaf effects atomically.  A different
+mint, owner, amount, or fee changes either a constrained commitment, the leaf,
+or the digest.
+\end{proof}
+
+\begin{proposition}[Cross-path single consumption]
+No note can be successfully consumed more than once across settlement,
+withdrawal, and merge, in any ordering of those operations.
+\end{proposition}
+\begin{proof}[Argument]
+All three paths derive the same \texttt{ConsumedNoteEntry} PDA from $U$ and
+initialize it in the consuming transaction.  The note membership or batch
+relation binds $U$ to $C$ and $i$.  Solana account initialization is atomic and
+only one racing transaction can create the PDA; every later path fails before
+value release.  Moving one path to a different identifier namespace would
+invalidate this argument, which is why the commitment-to-tag migration was a
+lockstep protocol change.
+\end{proof}
+
+\begin{proposition}[Pair independence after certification]
+After a batch marker exists, rejection or omission of one pair does not change
+the admissible effects or fee liability of another pair.
+\end{proposition}
+\begin{proof}[Argument]
+Every D carries a distinct active-slot opening and creates only that slot's
+consumed accounts, outputs, fee notes, and continuation locks.  The marker is
+read-only.  Fees and conservation are per slot rather than aggregate.  Hence a
+failed D rolls back its own effects and cannot mutate the certified leaf or
+another pair's accounts, except for ordinary shared-shard scheduling delay.
+\end{proof}
+
+\begin{proposition}[Bounded lifetime of each lock]
+No individual note-lock account can block owner withdrawal or merge beyond the
+on-chain maximum lock lifetime.
+\end{proposition}
+\begin{proof}[Argument]
+The program caps the supplied expiry and treats an expired lock as non-blocking
+for owner withdrawal or merge.  The consumed-note guard prevents relocking a
+note already settled, withdrawn, or merged.  This proposition does not prevent
+an authorized TEE from retaining a \ValidInput proof and creating another lock
+for an unconsumed note while that proof's root remains accepted.  The proof
+authorizes the note, not a specific order, so repeated interference within the
+root window is an explicit TEE-trust boundary.
+\end{proof}
+
+\begin{proposition}[Narrow lifecycle unlinkability]
+Given a public leaf commitment $C$ but not its inner $i$, a passive chain
+observer cannot identify the later use tag $U=\Hash_3(29,C,i)$ by direct value
+equality or recomputation under the Poseidon assumptions.
+\end{proposition}
+This statement is intentionally narrow.  Depositor, mint, gross deposit and
+withdrawal amounts, withdrawal recipient, timing, pair grouping, order
+identifiers, and public successor tags provide auxiliary linkage.  A residual
+commitment and its successor tag appear in the same settlement, so later fills
+of that continuation are linkable to the creating pair.  \system{} does not
+claim transaction anonymity or an empirically measured anonymity set.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Capability of a compromised but authorized TEE.}
+\label{tab:malicious-tee}
+\begin{tabularx}{\linewidth}{@{}L{3.5cm}YY@{}}
+\toprule
+Action & Prevented? & Boundary \\
+\midrule
+Create value or change an output mint & Yes & Batch relation and vault
+liabilities \\
+Redirect a user output or fee owner & Yes & Commitment reconstruction and
+role/config binding \\
+Consume one note twice across paths & Yes & Shared use-tag PDA \\
+Clear outside a signed limit or oracle band & No & Attested matcher policy \\
+Delay, omit, or preferentially route an order & No & Monitoring and venue
+governance \\
+Re-lock an unconsumed note using a retained recent proof & Bounded & Root
+window and maximum lock lifetime \\
+Emit unusable recovery ciphertext & No & Client detection and redundant live
+delivery only \\
+Read admitted order plaintext & By design & TDX and socket-bound attestation
+protect it from the host, not the guest \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Implementation}\label{sec:implementation}
+
+The implementation comprises one Anchor/Solana vault, Circom relations and
+generated verifying keys, Rust crypto and matcher crates, an in-CVM Rust
+matcher/settler, and a TypeScript SDK and non-custodial daemon.  The active
+institutional path is programmatic: key derivation and client proving remain on
+the trader host; the spending key is never sent to the CVM.  A browser trader
+exists as deferred research code and is not part of the evaluated product
+surface.
+
+Several values cross four languages and are therefore treated as protocol
+artifacts rather than ordinary serialization: Poseidon domains, mint limb
+encoding, commitment and use-tag construction, public-signal order, canonical
+order bytes, batch leaves, and TEE-signed settlement payloads.  Fixed
+known-answer tests compare Rust and TypeScript byte output.  Circuit changes
+regenerate the zkey and on-chain verifying-key constants in one change.  The
+vault's hand-written TypeScript instruction layouts have integration tests
+against on-chain decoding.
+
+Validation combines four evidence classes.  Negative witnesses exercise
+otherwise-valid proofs with one forbidden degree of freedom.  Differential
+matcher tests compare paged production matching with a reference model.
+Mutation tests demonstrate that security regressions fail for the intended
+reason.  Live CVM tests cover deposit, private intake, matching, proving,
+multi-shard settlement, merge-to-order, self-trade prevention, attestation,
+transport, and restart recovery.  Ten first-party review engagements informed
+the failure-driven construction; they do not replace an independent circuit
+audit.
+
+\section{Evaluation}\label{sec:evaluation}
+
+We separate deterministic artifact costs, historical observations, and the
+fresh campaign required for submission.  This prevents an old run, a
+serialization probe, and a current implementation claim from being presented
+as if they were one experiment.
+
+\subsection{Circuit and transaction footprint}
+
+At the evaluated revision, the sixteen-slot match relation has 290,424
+constraints and a 138,085,153-byte proving key.  Across compiled capacities
+$N\in\{2,4,16\}$, the observed counts follow $1{,}480+18{,}059N$.  A proof is
+fixed-capacity, so an underfilled page pays most of the same prover cost as a
+full page.
+
+The measured maximum-shape single-pair D transaction is 1,424 bytes under the
+4,096-byte Solana transaction-v1 envelope.  A research serializer found that
+three pair applications with a common payer, output shard, and marker fit the
+envelope, while four did not (\cref{tab:wire}).  Production submits one D per
+pair to retain independent outcomes; the grouped rows are sizing experiments,
+not deployed behavior~\cite{txv1}\artifactcite{darknyx-review}.
+warm-up~\artifactcite{darknyx-run}.
+
+\begin{table}[htbp]
+  \centering\small
+  \caption{Maximum-shape transaction-v1 serialization.}
+  \label{tab:wire}
+  \begin{tabular}{@{}rrrrl@{}}
+    \toprule
+    D instructions & Addresses & Instructions & Bytes & Fits \\
+    \midrule
+    1 & 14 & 2 & 1,424 & Yes \\
+    2 & 20 & 4 & 2,470 & Yes \\
+    3 & 26 & 6 & 3,516 & Yes \\
+    4 & 32 & 8 & 4,562 & No \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Historical devnet observation}
+
+The retained September 5, 2026 summary used an eight-vCPU, 16 GB CPU-only TDX
+CVM, native Circom witness generation, rapidsnark, four shards, one settlement
+pipeline, and a digest-pinned image.  Sixteen persistent partial-fill bids were
+crossed by 144 asks.  All four strategies accepted 160 submissions and
+confirmed the intended 144 matches.  The first terminal batch was excluded as
+warm-up~\artifactcite{darknyx-run}.
+
+\begin{table}[htbp]
+  \centering\small
+  \caption{Historical CPU-devnet observations.  These numbers are directional
+  because the underlying per-run traces are unavailable.}
+  \label{tab:devnet}
+  \begin{tabularx}{\linewidth}{@{}Yrrr@{}}
+    \toprule
+    Submission strategy & Occupancy & Matches/s & Batch p50/p95 (s) \\
+    \midrule
+    C1, bids first, 15 orders/s & 49.26\% & 1.340 & 5.726 / 6.579 \\
+    Burst diagnostic & 52.21\% & 1.489 & 5.559 / 6.138 \\
+    Eight verified transports, waves & 42.11\% & 0.923 & 5.539 / 6.356 \\
+    Twenty verified transports, waves & 40.00\% & 0.866 & 5.796 / 8.312 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\begin{figure}[htbp]
+  \centering\TimingFigure
+  \caption{Historical median stages for the C1 observation.  Stages overlap;
+  the bars are not an additive latency budget.}
+  \label{fig:timing}
+\end{figure}
+
+The C1 run reported 3.494 s median witness-plus-proof and 0.988 s median pair
+settlement within a 5.726 s overlapped batch wall time.  Attempts to manufacture
+full pages with bursts or additional verified connections instead split later
+waves across ticks.  Batch occupancy is therefore a workload result, not a
+constant of the circuit.  These values are not release capacity claims and will
+be replaced by the pinned campaign below.
+
+\subsection{Crash-recovery evidence}
+
+A live TDX run interrupted settlement after input locks but before pair
+application.  On-chain leaf counts confirmed that only the two deposits had
+landed.  The restarted CVM found a nonempty journal, classified the entry as
+unsettled without operator intervention, retired it, and replayed the remaining
+locks to the sweeper.  The same run exercised drain, abandon-drain, and a clean
+planned restart.  All eleven predeclared pass criteria held.  Durable journal
+writes measured 3.665 ms median and 4.929 ms maximum across the observed writes.
+This is correctness evidence for one interruption point, not a statistical
+availability result.
+
+\subsection{Submission campaign}
+
+Before external submission, the artifact campaign will run one immutable
+source, circuit, program, image, compose, and host configuration.  The primary
+C1 workload will have five independent cold-boot runs with at least eight
+post-warm-up batches.  Offered-rate, C2, and fresh-collateral-versus-continuation
+conditions will have three independent runs each.  Reports will include
+confirmed matches/s, occupancy, queue wait, client proof-to-confirmation and
+finality latency, stage p50/p95/p99, retries, rebroadcasts, ambiguous outcomes,
+and shard co-inclusion with confidence intervals.
+
+The active SDK/daemon path will be measured for cold and warm proofs, a
+ten-minute soak, stream-gap recovery, boot rotation, and seed-plus-chain
+reconstruction over increasing inventories.  RA-TLS evaluation will separate
+cold quote-bound establishment from connection reuse and will include
+certificate-substitution negatives.  Matcher microbenchmarks will vary order
+count and distinct price levels.  Crash testing will cover interruption after
+locks, after batch certification, and during pair application.  Tables and
+plots will be generated from retained sanitized JSON; no final number will be
+entered manually.
+
+\section{Discussion and limitations}\label{sec:discussion}
+
+\paragraph{Proofs constrain effects, not market fairness.}
+Binding Ed25519 order signatures and oracle history into every batch relation
+would substantially change both privacy and proving cost.  \system{} instead
+uses attestation to make the matcher policy inspectable and uses proofs to
+bound the custody effects of policy failure.  Institutional deployments that
+require cryptographic prevention of limit violations need a different order
+authorization construction, not a verifying-key update.
+
+\paragraph{Privacy is lifecycle-specific.}
+Use tags remove direct commitment equality between note creation and later
+consumption.  They do not hide public funding and exit amounts, network
+metadata, pair grouping, timing, or successor linkage.  The present work gives
+a leakage inventory and a narrow cryptographic argument, not an empirical
+anonymity-set estimate.
+
+\paragraph{Recovery is detectably correct, not proof-enforced.}
+Clients can recompute a commitment from a decrypted amount and detect an
+incorrect record.  They cannot recover an amount that the TEE omitted or
+encrypted incorrectly.  Making recovery proof-bound would enlarge the circuit
+or require a separate availability mechanism.
+
+\paragraph{Deployment assurance remains incomplete.}
+The evaluated zkeys use deterministic development contributions and are unsafe
+for real value.  Mainnet requires a public Phase-2 ceremony, independent audit
+of the frozen relations and artifacts, split-governance rehearsal, removal of
+devnet-only instructions, program-hash verification, production oracle and fee
+recovery, and a final live recovery and release drill.  Browser and GPU paths
+are excluded until their separate transport and confidential-compute gates
+close.
+
+\section{Conclusion}
+
+\system{} demonstrates that a private order book is a composition problem
+rather than a single-primitive problem.  The enclave must see orders and apply
+market policy, but the proof and ledger can still bound what that privileged
+component may do to custody.  A private-opening-derived use tag supplies one
+consume-once namespace without reusing the public leaf identity.  One batch
+proof certifies multiple pair effects, while independent atomic transactions
+preserve failure isolation and install continuation collateral for later
+partial fills.  Quote-bound transport, confirmed-state book updates, and a
+durable settlement journal extend the security argument beyond the circuit.
+
+The design does not make the TEE irrelevant: fairness, inclusion, recovery-data
+correctness, and availability remain trusted.  Its contribution is to state
+that boundary precisely and to reduce the consequence of a compromised matcher
+from arbitrary custody control to unfair or unavailable but conserving
+execution.  Final performance claims await the pinned artifact campaign; final
+deployment claims await independent circuit and setup assurance.
+
+\appendix
+\section{Artifact and evidence map}\label{app:artifacts}
+
+\ifanonymous
+The implementation baseline is the immutable revision recorded in the
+anonymous artifact manifest.  Repository identities are replaced with stable
+artifact labels during double-blind review.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Anonymous claim-to-evidence map.}
+\label{tab:artifacts}
+\begin{tabularx}{\linewidth}{@{}L{3.2cm}Y@{}}
+\toprule
+Claim or result & Artifact evidence \\
+\midrule
+Threat model and note construction & A1: protocol specification and
+cross-language known-answer tests \\
+Batch relation and custody effects & A2: circuit source, generated verifier,
+negative witnesses, and ledger tests \\
+Matcher and continuation & A3: paging differential tests and two-batch live
+scenario \\
+Attested transport & A4: quote verification, socket substitution negatives,
+and live transport evidence \\
+Crash consistency & A5: journal tests and the eleven-criterion recovery drill \\
+Historical observation & A6: retained report and missing-evidence inventory \\
+Fresh submission campaign & A7: versioned raw JSON, environment manifest,
+artifact hashes, and plotting scripts \\
+\bottomrule
+\end{tabularx}
+\end{table}
+\else
+The implementation baseline is commit \texttt{4c28b3432b57}.  The branded
+research bundle uses the paths below.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Claim-to-evidence map.}
+\label{tab:artifacts}
+\begin{tabularx}{\linewidth}{@{}L{3.2cm}Y@{}}
+\toprule
+Claim or result & Evidence \\
+\midrule
+Threat model and note construction & \path{CRYPTOGRAPHY.md} and
+\path{crates/darkpool-crypto/} parity tests \\
+Batch relation and custody effects & \path{circuits/templates/match_batch.circom},
+vault instruction tests, and negative prover tests \\
+Matcher and continuation & \path{crates/darkpool-matcher/} differential tests,
+\path{crates/darknyx-tee/src/matcher/}, and the two-batch CVM scenario \\
+Attested transport & SDK verification tests, transport substitution negatives,
+and \path{docs/tee-attestation-flow.md} \\
+Crash consistency & \path{docs/settlement-recovery-drill.md} and settlement
+journal/reconciliation tests \\
+Audit-derived invariants & \path{audits/} findings, closure trackers, mutation
+evidence, and \path{audits/residual-backlog.md} \\
+Historical devnet observation &
+\path{docs/benchmarks/runs/tx-v1-c1-packing-investigation-2026-09-05.md} \\
+Fresh submission campaign & Versioned raw JSON, generated reports, environment
+manifest, image digest, circuit hashes, and plotting scripts to be archived \\
+\bottomrule
+\end{tabularx}
+\end{table}
+\fi
+
+\bibliographystyle{unsrtnat}
+\bibliography{references}
+\end{document}
